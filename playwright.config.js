@@ -18,7 +18,7 @@ module.exports = defineConfig({
   timeout: 45_000,
   globalTimeout: 300_000,
   expect: { timeout: 15_000 },
-  reporter: [['list'], ['html', { open: 'never' }]],
+  reporter: [['list'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results/smoke.json' }]],
   use: {
     baseURL: process.env.SMOKE_WEB_URL,
     actionTimeout: 15_000,

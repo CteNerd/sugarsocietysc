@@ -13,6 +13,7 @@
     "build": "npm run build --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present",
+    "test:release": "node --test scripts/release/release.test.js",
     "test:smoke": "playwright test",
     "test:browser:pr": "playwright test --config playwright.pr.config.js",
     "migrate": "npm run migrate --workspace=@sugarsocietysc/api",

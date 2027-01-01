@@ -102,19 +102,17 @@ billing/resources and require explicit human approval.
 ### AWS deployment via GitHub Actions
 
 The [Release CI workflow](.github/workflows/ci.yml) runs on every PR and is reused by the release
-pipeline for pushes to `main`, using Node 22 (without a duplicate standalone main validation run).
+workflow, and on pushes to `main`, using Node 22.
 It checks API/shared types, unit and isolated PostgreSQL integration tests, API/shared builds,
 infrastructure types/assertions and dev/prod synth, plus frontend unit tests, a strict production build
 and required desktop/mobile Playwright checks of that build using controlled catalog fixtures.
 The always-present **Release gate** fails if any validation job fails or is skipped/cancelled; configure
 it as a required status check in branch protection (workflow code alone does not enforce merging).
 
-The [Deploy to AWS workflow](.github/workflows/deploy-aws.yml) automatically validates main commits,
-deploys them to dev/staging, and verifies deployed API/browser smoke tests before requesting production
-Environment approval. Production requires the same commit, the `main` ref, and a still-current main
-head. Manual `dev` dispatches preview any branch without a production path; manual `prod` dispatches
-on main must first repeat staging deployment and tests. A shared lock spans deployment, tests and
-production approval so previews cannot overwrite staging mid-validation. Configure GitHub variables and
+Pushes to `main` deploy nothing. The [Deploy to AWS workflow](.github/workflows/deploy-aws.yml) is run
+manually: `preview` deploys a branch to staging; `release` deploys one exact `main` commit to staging and
+requests production approval only after every deployed smoke check passes. Staging is temporary; see
+[release-only staging](docs/AWS-DEPLOYMENT.md#release-only-staging). Configure GitHub variables and
 AWS OIDC/CDK bootstrap first. See [docs/AWS-DEPLOYMENT.md](docs/AWS-DEPLOYMENT.md)
 for the exact setup and rollback/cutover checklist. Runtime credentials remain in AWS Secrets Manager.
 Deployment roles need scoped CloudFront create **and read** invalidation permissions so the cache
@@ -125,7 +123,7 @@ After publication and completed CloudFront invalidation, each environment deploy
 anonymous admin rejection, and desktop/mobile Chromium navigation, catalog rendering and login
 redirects. Reports and failure screenshots/traces are retained for seven days. The same workflow can
 test an existing environment without redeploying; see [commands and coverage limits](docs/AWS-DEPLOYMENT.md#deployed-environment-smoke-tests).
-PR browser checks run locally on CI, not against shared staging; main repeats them before deploying,
+PR browser checks run locally on CI, not against shared staging; a release repeats them before deploying,
 then verifies the actual staging API/frontend before production approval.
 
 API Lambdas share the app composition root but receive domain-specific configuration and IAM grants.
@@ -148,14 +146,15 @@ a one-time EventBridge Scheduler event. Hourly reconciliation recovers missed sc
 holds; timestamps and row locks remain authoritative. Payment finalization compares cookie quantities
 (`packs * pack_size`), rather than comparing packs to reserved cookies.
 
-**Staging transport deployed; production rollout pending:** the November 3 dev deployment of
-`abeb0f74` enabled Data API and removed API Lambda VPC attachments. Read-only staging checks confirmed
-database health and catalog access. Five-minute polling, 0.5 minimum ACU, and one NAT remain in dev.
-Scheduled mode and zero-ACU pause are explicit follow-up configuration
-changes; the deployment workflow refuses scheduled mode until the existing migration Lambda confirms
-the expiry-task table exists. NAT removal is a separately approved Network-only update after
-non-VPC runtime verification. Managed secrets, privacy purges, backups, deletion protection, WAF,
-queues, and alarms remain.
+**Data API transport deployed to both environments:** GitHub release logs from November 3, 2026 show
+`d67c7566` updating the production stacks, and both environments later reporting no changes for all five
+stacks at `eba9dc8d`. A read-only check on
+January 1, 2027 confirmed the production API Lambdas remain non-VPC on Data API. Five-minute polling and 0.5 minimum ACU
+apply to both environments; production keeps one NAT and staging is configured without one. Scheduled mode and zero-ACU pause are explicit follow-up
+configuration changes; the deployment workflow refuses scheduled mode until the existing migration
+Lambda confirms the expiry-task table exists. Production NAT removal is a
+separately approved, later change. Managed
+secrets, privacy purges, backups, deletion protection, WAF, queues, and alarms remain.
 
 The operating target is one persistent production environment with local development and temporary
 staging. Existing dev resources must be preserved/exported and explicitly approved for teardown;

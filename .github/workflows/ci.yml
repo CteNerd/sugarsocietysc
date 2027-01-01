@@ -2,6 +2,8 @@ name: Release CI
 
 on:
   pull_request:
+  push:
+    branches: [main]
   workflow_dispatch:
     inputs:
       run_deployed_smoke:
@@ -51,6 +53,7 @@ jobs:
       - run: npm run validate:lean --workspace=@sugarsocietysc/infra
       - run: npm run synth:dev --workspace=@sugarsocietysc/infra
       - run: npm run synth:prod --workspace=@sugarsocietysc/infra
+      - run: npm run test:release
 
   web:
     name: Frontend tests and build

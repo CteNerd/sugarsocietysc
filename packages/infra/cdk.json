@@ -5,7 +5,7 @@
       "dev": {
         "account": "425061472162",
         "region": "us-east-1",
-        "natGateways": 1,
+        "natGateways": 0,
         "auroraMinCapacity": 0.5,
         "auroraMaxCapacity": 2,
         "auroraAutoPauseSeconds": 300,

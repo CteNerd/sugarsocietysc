@@ -1,22 +1,26 @@
 name: Deploy to AWS
 
+# Staging is release-only. Pushes to main run Release CI (ci.yml) and never deploy.
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
-      environment:
-        description: Dev previews only; prod on main first deploys and verifies dev
+      mode:
+        description: preview deploys staging only; release also promotes the same commit to production
         required: true
         type: choice
+        default: preview
         options:
-          - dev
-          - prod
+          - preview
+          - release
+      commit_sha:
+        description: Full commit SHA. Required for release; must be the head of the selected ref
+        required: false
+        type: string
 
 permissions:
   contents: read
 
-# Hold shared staging through its tests and any production approval/promotion.
+# Shared with staging teardown. Held through staging tests and any production approval/promotion.
 concurrency:
   group: aws-release
   cancel-in-progress: false
@@ -25,16 +29,17 @@ jobs:
   guard:
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    env:
-      SOURCE_REF: ${{ github.ref }}
-      TARGET_ENV: ${{ inputs.environment }}
     steps:
-      - name: Reject production requests from non-main refs
-        run: |
-          if [[ "$TARGET_ENV" == "prod" && "$SOURCE_REF" != "refs/heads/main" ]]; then
-            echo "::error::Non-main branches may deploy dev previews only."
-            exit 1
-          fi
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - name: Validate the release request
+        env:
+          MODE: ${{ inputs.mode }}
+          COMMIT_SHA: ${{ inputs.commit_sha }}
+          SOURCE_REF: ${{ github.ref }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: bash scripts/release/request-guard.sh
 
   validate:
     needs: guard
@@ -50,7 +55,8 @@ jobs:
       environment: dev
 
   production:
-    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'push' || inputs.environment == 'prod') }}
+    # No status functions here: a failed, skipped or cancelled ancestor also blocks this job.
+    if: ${{ inputs.mode == 'release' && github.ref == 'refs/heads/main' && needs.staging.result == 'success' && needs.staging.outputs.smoke_verified_sha == github.sha }}
     needs: staging
     uses: ./.github/workflows/deploy-environment.yml
     permissions:
@@ -58,3 +64,4 @@ jobs:
       id-token: write
     with:
       environment: prod
+      verified_sha: ${{ needs.staging.outputs.smoke_verified_sha }}
