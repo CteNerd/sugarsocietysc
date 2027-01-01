@@ -11,7 +11,9 @@ const test = base.extend({
         return route.fulfill({ json: [] });
       }
       if (['GET', 'HEAD', 'OPTIONS'].includes(method)) return route.continue();
-      blockedWrites.push(`${method} ${new URL(route.request().url()).origin}`);
+      const { origin } = new URL(route.request().url());
+      // Stripe.js sends its own telemetry (seen in production). Still block it, but it is not an app write.
+      if (origin !== 'https://r.stripe.com') blockedWrites.push(`${method} ${origin}`);
       return route.abort('blockedbyclient');
     });
     await use(page);
