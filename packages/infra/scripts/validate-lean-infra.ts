@@ -425,6 +425,25 @@ function checkFutureZeroNatNetwork(config: EnvConfig, defaultNetworkTemplate: Cf
   assert.equal(resources(zeroNatTemplate, 'AWS::EC2::Subnet').length, 6);
 }
 
+/** Dropping the NAT on its own must remove exactly these resources and change nothing else. */
+function checkNatOnlyRemovalDelta(before: InfrastructureTemplates, after: InfrastructureTemplates) {
+  const expectedRemovals = [
+    'VpcpublicSubnet1EIP411541E6',
+    'VpcpublicSubnet1NATGatewayA036E8A6',
+    'VpcprivateegressSubnet1DefaultRoute8024DE89',
+    'VpcprivateegressSubnet2DefaultRouteC804F6D0',
+  ];
+  const expectedResources = { ...before.network.Resources };
+  for (const logicalId of expectedRemovals) {
+    assert.ok(expectedResources[logicalId], `${logicalId} should exist while the NAT is retained`);
+    delete expectedResources[logicalId];
+  }
+  assert.deepEqual(after.network.Resources, expectedResources);
+  assert.deepEqual(after.network.Outputs, before.network.Outputs);
+  assert.deepEqual(after.data, before.data);
+  assert.deepEqual(after.api, before.api);
+}
+
 checkConfigurationValidation();
 const defaultConfig = readConfig('dev', {}, true).config;
 const retainedNatConfig = { ...defaultConfig, natGateways: 1 };
@@ -432,6 +451,7 @@ const pollingTemplates = buildInfrastructure(retainedNatConfig);
 checkPollingTemplate(pollingTemplates);
 checkDataAndCompatibilityExports(pollingTemplates);
 checkFutureZeroNatNetwork({ ...retainedNatConfig, natGateways: 0 }, pollingTemplates.network);
+checkNatOnlyRemovalDelta(pollingTemplates, buildInfrastructure({ ...retainedNatConfig, natGateways: 0 }));
 
 const scheduledConfig = readConfig('dev', {
   inventoryExpiryMode: 'scheduled',

@@ -7,6 +7,15 @@ on:
         description: AWS environment to deploy and verify
         required: true
         type: string
+      verified_sha:
+        description: Production only. The commit the staging smoke tests passed for
+        required: false
+        type: string
+        default: ''
+    outputs:
+      smoke_verified_sha:
+        description: Set only when every deployed staging smoke test ran and passed
+        value: ${{ jobs.deploy.outputs.smoke_verified_sha }}
 
 permissions:
   contents: read
@@ -16,6 +25,8 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 60
     environment: ${{ inputs.environment }}
+    outputs:
+      smoke_verified_sha: ${{ steps.verified.outputs.sha }}
     permissions:
       contents: read
       id-token: write
@@ -44,23 +55,20 @@ jobs:
             exit 1
           fi
 
-      - name: Reject stale production promotion
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+
+      - name: Require verified staging and a current main before production
         if: ${{ inputs.environment == 'prod' }}
         env:
           GH_TOKEN: ${{ github.token }}
           REPOSITORY: ${{ github.repository }}
           RELEASE_SHA: ${{ github.sha }}
-        run: |
-          main_sha="$(gh api "repos/$REPOSITORY/git/ref/heads/main" --jq .object.sha)"
-          if [[ "$main_sha" != "$RELEASE_SHA" ]]; then
-            echo "::error::Main advanced after staging validation. Promote the newer main release instead."
-            exit 1
-          fi
-
-      - name: Check out source
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.sha }}
+          SOURCE_REF: ${{ github.ref }}
+          VERIFIED_SHA: ${{ inputs.verified_sha }}
+        run: bash scripts/release/promotion-guard.sh
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -108,24 +116,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          nat_count="$(node -p "require('./packages/infra/cdk.json').context.environments[process.env.DEPLOY_ENV].natGateways")"
-          if [[ "$nat_count" == "0" ]]; then
-            functions="$(aws cloudformation list-stack-resources \
-              --stack-name "SugarSocietySc-${DEPLOY_ENV}-Api" \
-              --query "StackResourceSummaries[?ResourceType=='AWS::Lambda::Function'].PhysicalResourceId" \
-              --output text)"
-            if [[ -z "$functions" || "$functions" == "None" ]]; then
-              echo "::error::Deploy and verify Data API with NAT retained before removing NAT."
-              exit 1
-            fi
-            for function_name in $functions; do
-              aws lambda get-function-configuration \
-                --function-name "$function_name" \
-                --query '{vpcId:VpcConfig.VpcId,driver:Environment.Variables.DATABASE_DRIVER}' \
-                --output json > nat-runtime-readiness.json
-              node -e "const c=JSON.parse(require('fs').readFileSync('nat-runtime-readiness.json')); if(c.vpcId || c.driver !== 'data-api') { console.error('Every deployed API Lambda must be non-VPC and use Data API before NAT removal'); process.exit(1); }"
-            done
-          fi
+          NAT_COUNT="$(node -p "require('./packages/infra/cdk.json').context.environments[process.env.DEPLOY_ENV].natGateways")" \
+            bash scripts/release/nat-preflight.sh
 
       - name: Check scheduled-expiry migration prerequisite
         shell: bash
@@ -227,12 +219,18 @@ jobs:
         run: npx playwright install --with-deps chromium
 
       - name: Verify deployed API and desktop/mobile storefront
+        id: smoke
         run: |
           SMOKE_WEB_URL="https://$WEB_DOMAIN_NAME" \
           SMOKE_API_URL="$API_URL" \
           npm run test:smoke
         env:
           CI: 'true'
+
+      - name: Record the smoke-verified commit
+        id: verified
+        if: ${{ inputs.environment == 'dev' && steps.smoke.outcome == 'success' }}
+        run: bash scripts/release/record-smoke.sh test-results/smoke.json
 
       - name: Save deployed smoke report and failure evidence
         if: ${{ always() }}

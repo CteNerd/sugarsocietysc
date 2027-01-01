@@ -1,19 +1,19 @@
 # AWS Deployment Setup
 
-The [Deploy to AWS workflow](../.github/workflows/deploy-aws.yml) validates each push to `main`,
-automatically deploys that commit to dev/staging, and runs deployed smoke tests. Only successful
-staging validation unlocks production Environment approval. Production deploys and tests the same
-commit after approval, refusing stale promotion if main has advanced.
+A push to `main` runs [Release CI](../.github/workflows/ci.yml) only. It deploys nothing. Deployments
+are manual runs of the [Deploy to AWS workflow](../.github/workflows/deploy-aws.yml), in one of two modes:
 
-PR previews remain manual: dispatch `Deploy to AWS` on the PR branch with `environment: dev`.
-Non-main production requests fail before validation or deployment. Manual `prod` dispatches on main
-repeat validation, staging deployment and staging tests before requesting approval; they cannot skip
-staging. Manual `dev` dispatches, including on main, stop after staging.
+- `preview`: validate the selected branch, deploy it to staging and run the deployed smoke tests.
+- `release`: `main` only, with `commit_sha` set to the full SHA of the commit being released. Deploy
+  that commit to staging, pass the smoke tests, then request production approval for the same commit.
+
+Production runs only when every staging smoke check ran and passed for that commit. Missing, skipped,
+failed or cancelled checks block it. See [Release-only staging](#release-only-staging) for the sequence.
 
 The [single-environment reusable workflow](../.github/workflows/deploy-environment.yml) deploys CDK,
 applies migrations, publishes the CRA build, waits for CloudFront invalidation and runs the same
 API/desktop/mobile tests in one job. All checkouts are pinned to the triggering SHA, not a moving
-branch. Only deployment jobs request OIDC; initial validation and standalone smoke tests do not.
+branch. Only deployment and teardown jobs request OIDC.
 
 ## GitHub configuration
 
@@ -23,12 +23,12 @@ restrict `dev` to the branches your team intends to deploy.
 
 Production currently has required review and a main-only branch policy; preserve both. The workflow
 does not create these GitHub protection rules, so retain them even when changing pipeline YAML.
-Merging authorizes automatic staging, not automatic production approval.
+Merging deploys nothing.
 
 ### Release sequencing and shared staging
 
 The orchestrator holds the `aws-release` concurrency group across validation, staging deployment/tests,
-production approval and production deployment/tests. PR previews use the same group. This deliberately
+production approval and production deployment/tests. Previews and staging teardown use the same group. This deliberately
 blocks other releases and previews while a production approval is pending; approve, reject or cancel
 the pending run to free staging. Running deployments are never automatically cancelled.
 
@@ -247,11 +247,11 @@ before deciding whether to fix forward or use the rollback procedure.
 
 ## Lean Data API rollout
 
-The November 3 dev deployment of `abeb0f74` completed migrations and frontend publication. Read-only
-assessment confirmed all 13 API stack Lambdas use Data API without VPC attachment, Aurora PostgreSQL
-16.13 has its HTTP endpoint enabled with 0.5-2 ACU capacity, polling remains enabled, and dev NAT is
-retained. Database health and an empty public catalog succeeded. This does not certify checkout,
-scheduled expiration, pause/resume or production rollout.
+The November 3 dev deployment of `abeb0f74` completed migrations and frontend publication. A read-only
+assessment then found all 13 dev API stack Lambdas on Data API without VPC attachment, Aurora PostgreSQL
+16.13 with its HTTP endpoint enabled at 0.5-2 ACU, polling enabled, and the dev NAT retained. Release
+logs show the same day's merge (`d67c7566`) updating the production stacks. None of this certifies
+checkout, scheduled expiration, pause/resume, or current live state.
 
 The operating target is AWS-only hosting, one
 persistent production environment, local `pg` development, and temporary staging. Keep PostgreSQL
@@ -365,6 +365,72 @@ and confirm held stock, paid orders, late refunds and durable tasks reconcile.
 After approved changes, compare tagged Cost Explorer service/usage charges and Aurora pause metrics
 over representative idle and ordering periods. No savings are claimed by this PR. Keep the detailed
 billing investigation locally as historical evidence, not a deployed-state record.
+
+## Release-only staging
+
+Staging is NAT-free (`natGateways: 0`), uses five-minute inventory polling and 0.5 minimum ACU.
+Production settings are unchanged. Between releases, `Auth`, `Network` (free without a NAT) and `Web`
+stay; `Api` and `Data` are deleted. `Web` keeps the hostname, certificate and distribution, so DNS is
+set once. The site stays reachable between releases, but its API calls fail.
+
+### Before the first run (each item needs its own approval)
+
+1. Add to the **dev** deploy role, on `Resource: "*"`: `ec2:DescribeNatGateways` and
+   `ec2:DescribeNetworkInterfaces`. It also needs `cloudformation:DescribeStacks` on the dev `Api` and
+   `Data` stacks. The CDK execution role needs delete permissions for everything in those two stacks.
+   These roles are managed outside this repository; a missing permission blocks the run.
+2. Confirm the secrets `sugarsocietysc/dev/stripe` (test keys only) and
+   `sugarsocietysc/dev/google-recaptcha` exist.
+3. Remove any `dev` CNAME in Squarespace left from an earlier distribution. CloudFront can reject a
+   new distribution while the record points elsewhere.
+4. Run a `preview` from `main`. The preflight allows a NAT-free bootstrap only when the dev `Api` stack
+   is positively absent and no staging NAT or staging Lambda network interface exists.
+5. After `Web` is created, add the `dev` CNAME to its `WebDistributionDomain` output. The smoke tests
+   fail until DNS resolves; run the `preview` again.
+
+### Release sequence
+
+1. Merge to `main`. Release CI runs; nothing deploys.
+2. Start the release for that exact commit:
+   `gh workflow run deploy-aws.yml --ref main -f mode=release -f commit_sha=<full SHA>`
+3. The run validates the request, runs CI, deploys staging, applies migrations, publishes the site and
+   runs the smoke tests. It then waits for production approval.
+4. While it waits, configure and seed staging (below) and run the Stripe test-mode checks. Smoke tests
+   pass on an empty catalog, so they do not prove checkout.
+5. Approve or reject production. The job re-checks the verified SHA and that `main` has not moved.
+6. Tear down staging.
+
+### What to set up on each fresh staging database
+
+- Seed sample events (an AWS write, needs approval): invoke the `SeedFn` function from the dev `Api`
+  stack. Events are dated in the future, so checkout tests may need an order window moved to today.
+- In Stripe **test mode**, change the webhook endpoint URL to `<HttpApiUrl>/webhooks/stripe`. The API
+  URL changes on every rebuild.
+- Sign in again with test users. Cognito accounts persist in `Auth`; database profiles and orders do not.
+- Alarm email: a new SNS subscription is created each time and delivers only if confirmed.
+- Images uploaded through admin stay in the staging bucket, but their database rows are gone.
+- A fresh database does not test upgrading existing data. For a risky migration, first preview the
+  current production commit, seed it, then release the new commit before tearing down.
+
+### Teardown (after approval)
+
+`gh workflow run teardown-staging.yml --ref main -f confirm='teardown SugarSocietySc-dev'`
+
+The [teardown workflow](../.github/workflows/teardown-staging.yml) takes no environment input. It checks
+the account, stack names and `Environment=dev` tag, then destroys `SugarSocietySc-dev-Api` followed by
+`SugarSocietySc-dev-Data`, each with `--exclusively`. It shares the release lock, so it waits for an
+active release, including one awaiting approval. The staging database and its data are **deleted with
+no final snapshot**.
+
+GitHub keeps only one pending run per group: starting a teardown while another run is already queued
+cancels the queued one. A cancelled release never reaches production.
+
+### Cautions
+
+- A failed first deployment can leave `Api` in `ROLLBACK_COMPLETE`, which the preflight blocks. Teardown
+  removes it. A stack stuck in `REVIEW_IN_PROGRESS` must be deleted by an operator.
+- A `preview` of a branch cut before this change, or re-running an old push run, uses the old workflow
+  and configuration and can recreate a staging NAT.
 
 ## DNS (Squarespace, not Route53)
 
@@ -484,10 +550,10 @@ unverified even when local tests and synth pass.
 
 ## First dev run and production cutover
 
-Run Actions → Deploy to AWS → Run workflow → `dev` only after the environment variables, OIDC role,
+Run Actions → Deploy to AWS → Run workflow → `preview` only after the environment variables, OIDC role,
 CDK bootstrap, domain/certificate, Cognito redirects, SES-verified sender, and runtime Secrets Manager
 secrets are ready.
 Review workflow output and smoke-test sign-in, checkout/webhook, campaign delivery, and admin APIs.
-Do not select `prod` until production protection requires an approval and the production rollback/DNS
+Do not select `release` until production protection requires an approval and the production rollback/DNS
 plan is ready. Production DNS changes must be made by an authorized operator; the workflow does not
 modify external DNS.

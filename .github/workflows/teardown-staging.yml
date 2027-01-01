@@ -1,0 +1,45 @@
+name: Tear down temporary staging
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: 'Type: teardown SugarSocietySc-dev'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+# Same group as releases and previews, so teardown waits instead of interrupting one.
+concurrency:
+  group: aws-release
+  cancel-in-progress: false
+
+jobs:
+  teardown:
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    environment: dev
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: us-east-1
+      - name: Delete staging Api and Data
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+          AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
+        run: bash scripts/release/teardown-staging.sh
