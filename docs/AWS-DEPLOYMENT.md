@@ -366,10 +366,124 @@ After approved changes, compare tagged Cost Explorer service/usage charges and A
 over representative idle and ordering periods. No savings are claimed by this PR. Keep the detailed
 billing investigation locally as historical evidence, not a deployed-state record.
 
+## Production NAT removal
+
+`cdk.json` now sets production `natGateways: 0`. Nothing changes in AWS until the Network stack is
+deployed. Every step below that writes to AWS needs explicit operator approval.
+
+**Merging is not enough to keep this Network-only.** Merging deploys nothing, but the next `release`
+run deploys all production stacks (`cdk deploy --all`), including this removal, with no change-set
+pause. To review it on its own, run the change set below from the merged commit before starting
+another release. Direct CLI deployments bypass the `aws-release` lock, so confirm no release or
+preview run is active or pending.
+
+### Evidence recorded 2027-01-01, refreshed 2027-01-02
+
+Read-only checks (`sugar-society-readonly`, account `425061472162`, `us-east-1`), last run
+2027-01-02 09:22 UTC, after the production release that finished at about 01:18 UTC:
+
+- One live NAT, `nat-040009c50b8250872`, with public IP `3.88.88.95`
+  (`eipalloc-0ea077cd73a82351f`). The only routes to it are the two private-egress `0.0.0.0/0` routes.
+- All 13 production API Lambdas have no VPC attachment, use Data API, and have no extra versions or
+  aliases. `nat-preflight.sh` passes with `NAT_COUNT=0`. No Lambda version in the region has a VPC
+  attachment.
+- Invoke permissions on the API Lambdas name only the production HTTP API (`cpapfynz10`) and the two
+  schedule rules in the `Api` stack. The two queue mappings are enabled. EventBridge Scheduler listed
+  no schedules.
+- Neither private-egress subnet export, nor the legacy Lambda security-group export, has an importer.
+  `Data` still imports the VPC and isolated subnets, which this change keeps.
+- The VPC has no instances or VPC endpoints. Its interfaces are the NAT's, one RDS interface in an
+  isolated subnet, and two unattached (`available`) interfaces left over from `CatalogFn`
+  (`eni-06553936869bd1ab5`, `eni-0b40fddb6398fd6c9`). They send no traffic; leave them alone here.
+
+Not verified, because the read-only role is denied the calls: NAT traffic metrics
+(`cloudwatch:GetMetricStatistics`), deployed templates (`cloudformation:GetTemplate`), EventBridge
+rule targets (`events:ListRules`), API integration targets (`apigateway:GET`), and VPC peering,
+transit gateway and VPN listings. No route table points at any of those, and no
+transit gateway interface exists in the VPC. The deployed Network logical IDs and types match the
+template synthesized from `main` (28 of 28), but property values were not compared with AWS.
+
+Offline synth before and after: production `Data`, `Auth`, `Web` and `Api` templates and all dev
+templates are identical. Production `Network` removes the four resources listed below and updates
+`CDKMetadata`.
+
+### Change-set review
+
+1. With an operator role (not the read-only profile), rerun the preflight on Linux or WSL. Under Git
+   Bash on Windows, `CRLF` in AWS CLI output breaks its function-name loop.
+   ```bash
+   DEPLOY_ENV=prod NAT_COUNT=0 bash scripts/release/nat-preflight.sh
+   ```
+2. Record the baseline: run the smoke checks below and note the results.
+3. Create the change set without executing it:
+   ```bash
+   (cd packages/infra && npx cdk deploy SugarSocietySc-prod-Network -c env=prod --exclusively \
+     --method=prepare-change-set --change-set-name prod-remove-nat)
+   aws cloudformation describe-change-set --stack-name SugarSocietySc-prod-Network \
+     --change-set-name prod-remove-nat \
+     --query 'Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]' --output table
+   ```
+4. Expect exactly these removals:
+
+   | Logical ID | Type |
+   | --- | --- |
+   | `VpcpublicSubnet1NATGatewayA036E8A6` | `AWS::EC2::NatGateway` |
+   | `VpcpublicSubnet1EIP411541E6` | `AWS::EC2::EIP` |
+   | `VpcprivateegressSubnet1DefaultRoute8024DE89` | `AWS::EC2::Route` |
+   | `VpcprivateegressSubnet2DefaultRouteC804F6D0` | `AWS::EC2::Route` |
+
+   The only other acceptable entry is `Modify` of `CDKMetadata` without replacement. Anything else
+   (an add, a replacement, or a change to a VPC, subnet, route table or export) means stop and delete
+   the change set.
+5. After approval, execute it:
+   ```bash
+   aws cloudformation execute-change-set --stack-name SugarSocietySc-prod-Network \
+     --change-set-name prod-remove-nat
+   aws cloudformation wait stack-update-complete --stack-name SugarSocietySc-prod-Network
+   ```
+   CloudFormation deletes removed resources during cleanup, after the update has committed. A failed
+   delete does not roll the stack back, so check the stack events for `DELETE_FAILED`.
+
+### Smoke checks
+
+Run before and after execution:
+
+```bash
+API_URL="$(aws cloudformation describe-stacks --stack-name SugarSocietySc-prod-Api \
+  --query "Stacks[0].Outputs[?OutputKey=='HttpApiUrl'].OutputValue | [0]" --output text)"
+SMOKE_WEB_URL=https://www.sugarsocietysc.com SMOKE_API_URL="$API_URL" npm run test:smoke
+```
+
+After execution, also confirm:
+
+```bash
+aws ec2 describe-nat-gateways --nat-gateway-ids nat-040009c50b8250872 --query 'NatGateways[0].State'
+aws ec2 describe-addresses --filters Name=allocation-id,Values=eipalloc-0ea077cd73a82351f
+aws ec2 describe-route-tables --filters Name=route.nat-gateway-id,Values=nat-040009c50b8250872
+```
+
+Expect `deleted`, no addresses and no route tables. Smoke tests are read-only and do not exercise
+checkout, Stripe webhooks, contact or newsletter delivery. Watch the production alarms and Lambda
+errors afterward, including the next scheduled expiry and purge runs.
+
+### Rollback
+
+- **Before execution:** delete the change set
+  (`aws cloudformation delete-change-set --stack-name SugarSocietySc-prod-Network
+  --change-set-name prod-remove-nat`) and revert the commit.
+- **After execution:** revert the commit (`natGateways: 1` and the matching assertion in
+  `release.test.js`) and merge the revert to `main`, otherwise the next release removes the NAT again.
+  Then repeat the change-set procedure: expect the same four logical IDs as `Add`, plus possibly the
+  `CDKMetadata` modification. Run the smoke checks.
+
+The replacement NAT gets a new ID and public IP. `3.88.88.95` is released and should be treated as
+unrecoverable, so first check that no external service allowlists it. Restore the NAT before
+attaching any Lambda to the VPC again.
+
 ## Release-only staging
 
 Staging is NAT-free (`natGateways: 0`), uses five-minute inventory polling and 0.5 minimum ACU.
-Production settings are unchanged. Between releases, `Auth`, `Network` (free without a NAT) and `Web`
+Production uses the same three settings. Between releases, `Auth`, `Network` (free without a NAT) and `Web`
 stay; `Api` and `Data` are deleted. `Web` keeps the hostname, certificate and distribution, so DNS is
 set once. The site stays reachable between releases, but its API calls fail.
 

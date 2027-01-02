@@ -21,7 +21,7 @@
       "prod": {
         "account": "425061472162",
         "region": "us-east-1",
-        "natGateways": 1,
+        "natGateways": 0,
         "auroraMinCapacity": 0.5,
         "auroraMaxCapacity": 4,
         "auroraAutoPauseSeconds": 300,

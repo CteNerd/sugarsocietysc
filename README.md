@@ -150,10 +150,10 @@ holds; timestamps and row locks remain authoritative. Payment finalization compa
 `d67c7566` updating the production stacks, and both environments later reporting no changes for all five
 stacks at `eba9dc8d`. A read-only check on
 January 1, 2027 confirmed the production API Lambdas remain non-VPC on Data API. Five-minute polling and 0.5 minimum ACU
-apply to both environments; production keeps one NAT and staging is configured without one. Scheduled mode and zero-ACU pause are explicit follow-up
+apply to both environments, and both are configured without a NAT gateway. Scheduled mode and zero-ACU pause are explicit follow-up
 configuration changes; the deployment workflow refuses scheduled mode until the existing migration
-Lambda confirms the expiry-task table exists. Production NAT removal is a
-separately approved, later change. Managed
+Lambda confirms the expiry-task table exists. The production NAT stays in AWS until its
+[separately approved removal](docs/AWS-DEPLOYMENT.md#production-nat-removal) is deployed. Managed
 secrets, privacy purges, backups, deletion protection, WAF, queues, and alarms remain.
 
 The operating target is one persistent production environment with local development and temporary
