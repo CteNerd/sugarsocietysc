@@ -417,9 +417,8 @@ templates are identical. Production `Network` removes the four resources listed 
 2. Record the baseline: run the smoke checks below and note the results.
 3. Create the change set without executing it:
    ```bash
-   cd packages/infra
-   npx cdk deploy SugarSocietySc-prod-Network -c env=prod --exclusively \
-     --method=prepare-change-set --change-set-name prod-remove-nat
+   (cd packages/infra && npx cdk deploy SugarSocietySc-prod-Network -c env=prod --exclusively \
+     --method=prepare-change-set --change-set-name prod-remove-nat)
    aws cloudformation describe-change-set --stack-name SugarSocietySc-prod-Network \
      --change-set-name prod-remove-nat \
      --query 'Changes[].ResourceChange.[Action,LogicalResourceId,ResourceType,Replacement]' --output table
