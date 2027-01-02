@@ -177,10 +177,10 @@ test('only manual runs deploy, sharing one lock, with smoke results wired to pro
   assert.match(read('.github/workflows/ci.yml'), /push:\n {4}branches: \[main\]/);
 });
 
-test('staging is NAT-free with five-minute polling; production is unchanged', () => {
+test('staging and production are NAT-free with five-minute polling', () => {
   const { dev, prod } = JSON.parse(read('packages/infra/cdk.json')).context.environments;
   assert.deepEqual([dev.natGateways, dev.inventoryExpiryMode, dev.auroraMinCapacity], [0, 'polling', 0.5]);
-  assert.deepEqual([prod.natGateways, prod.inventoryExpiryMode, prod.auroraMinCapacity], [1, 'polling', 0.5]);
+  assert.deepEqual([prod.natGateways, prod.inventoryExpiryMode, prod.auroraMinCapacity], [0, 'polling', 0.5]);
 });
 
 // ---- Teardown --------------------------------------------------------------------------------------
